@@ -1,2 +1,102 @@
 # Rupay-Nidhi-Expense-Categorizer
-Rupaynidhi – A privacy-first personal finance tracker that uses machine learning to automatically categorize bank transactions, analyze spending patterns, track budgets, and provide financial insights.
+# Rupaynidhi
+
+An expense categorisation app. Import a bank statement as CSV, see spending by category, and correct any category you disagree with.
+
+## Features
+
+- Sign up and log in with name, Gmail and password (stored as a bcrypt hash)
+- Dashboard with greeting, totals and recent transactions
+- Categories, recent history and profile
+- CSV import with automatic category prediction
+- Bar chart with percentages, plus debit and credit for each category
+- "Needs Review" flag and category changes remembered in your browser
+
+## Tech stack
+
+| Part | Technology |
+|---|---|
+| Frontend | Flutter (web) |
+| Backend | Dart (`shelf`) |
+| Database | PostgreSQL |
+| Model | Python, scikit-learn 1.7.2 |
+
+## Project structure
+
+```
+Rupaynidhi/
+├── backend/bin/server.dart       login, signup, CSV reading
+├── frontend/rupaynidhi_app/lib/  main.dart, auth.dart, results.dart
+├── ml-engine/                    model, categorizer.py, predict.py
+└── sample.csv
+```
+
+## Requirements
+
+Flutter, PostgreSQL, Google Chrome and Python (Anaconda works).
+
+## Setup (once)
+
+In a PowerShell terminal where your Python environment is active, from the project folder:
+
+```powershell
+pip install -r ml-engine\requirements.txt
+```
+
+To avoid changing package versions in Anaconda `base`, use a separate environment:
+
+```powershell
+conda create -n rupaynidhi python=3.12
+conda activate rupaynidhi
+```
+
+## Run
+
+**Terminal 1: backend**
+
+```powershell
+cd backend
+$env:PGPASSWORD="your_postgres_password"
+$env:PYTHON="python"
+dart pub get
+dart run bin/server.dart
+```
+
+Wait for `Backend ready on http://127.0.0.1:8000`. The database and table are created automatically.
+
+**Terminal 2: app**
+
+```powershell
+cd frontend\rupaynidhi_app
+flutter pub get
+flutter run -d chrome --web-port 5000
+```
+
+Always use port 5000, because history and category changes are saved for that address.
+
+## CSV format
+
+A description column is required (`Description` or `Narration`). Amounts can be in `Debit` and `Credit` columns, or in one `Amount` column.
+
+```csv
+Date,Narration,Debit,Credit
+01-12-2026,SWIGGY ORDER,450,
+03-12-2026,SALARY CREDIT,,50000
+```
+
+## Categories
+
+Charity & Donations, Entertainment & Recreation, Financial Services, Food & Dining, Government & Legal, Healthcare & Medical, Income, Shopping & Retail, Transportation, Utilities & Services
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Password authentication failed | Check `PGPASSWORD`. |
+| Connection to database fails | Start the PostgreSQL service (port 5432). |
+| "Cannot reach the server" | Keep the backend terminal running. |
+| Error while importing | Check the backend terminal and `$env:PYTHON`. |
+
+## Limitations
+
+For local use only. The import endpoint does not check who is logged in, and the connection is not encrypted.
