@@ -21,7 +21,7 @@ class RupaynidhiApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Rupaynidhi',
+      title: 'Rupay-Nidhi',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -29,7 +29,7 @@ class RupaynidhiApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xFF146B55),
         ),
-        fontFamily: 'Arial',
+        fontFamily: 'Roboto',
       ),
       home: prefs.getString('user') == null
           ? const AuthPage()
@@ -122,10 +122,10 @@ class _DashboardPageState extends State<DashboardPage> {
       appBar: AppBar(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
-        title: const Row(children: [
-          Icon(Icons.account_balance_wallet, color: DashboardPage.green),
-          SizedBox(width: 10),
-          Text('Rupaynidhi', style: TextStyle(fontWeight: FontWeight.bold, color: DashboardPage.dark)),
+        title: Row(children: [
+          Image.asset('assets/logo.png', height: 32),
+          const SizedBox(width: 10),
+          const Text('Rupay-Nidhi', style: TextStyle(fontWeight: FontWeight.bold, color: DashboardPage.dark)),
         ]),
         actions: [
           IconButton(
@@ -249,32 +249,22 @@ class SidebarItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: selected
-            ? const Color(0xFFE8F3EE)
-            : Colors.transparent,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected ? const Color(0xFFE8F3EE) : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
-      ),
-      child: ListTile(
-        dense: true,
-        onTap: onTap,
-        leading: Icon(
-          icon,
-          color: selected
-              ? DashboardPage.green
-              : Colors.blueGrey,
-        ),
-        title: Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight:
-                selected ? FontWeight.bold : FontWeight.normal,
-            color: selected
-                ? DashboardPage.green
-                : Colors.black87,
+        child: ListTile(
+          dense: true,
+          onTap: onTap,
+          leading: Icon(icon, color: selected ? DashboardPage.green : Colors.blueGrey),
+          title: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+              color: selected ? DashboardPage.green : Colors.black87,
+            ),
           ),
         ),
       ),
@@ -312,6 +302,12 @@ class DashboardContent extends StatelessWidget {
         const Text(
           'Here is your financial overview.',
           style: TextStyle(color: Colors.blueGrey),
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Rupay-Nidhi sorts your bank transactions into categories. '
+          'Import a CSV file to see your income, expenses and spending by category.',
+          style: TextStyle(fontSize: 17, color: Colors.blueGrey, height: 1.5),
         ),
         const SizedBox(height: 26),
 
@@ -376,11 +372,9 @@ class DashboardContent extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-          ),
+        Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
           child: Column(
             children: [
               if (rows.isEmpty)

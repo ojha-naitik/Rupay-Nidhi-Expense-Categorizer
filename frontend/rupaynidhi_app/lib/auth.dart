@@ -64,7 +64,8 @@ class _AuthPageState extends State<AuthPage> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380),
               child: Column(children: [
-                Text('Rupaynidhi', style: Theme.of(context).textTheme.headlineLarge),
+                Image.asset('assets/logo.png', height: 80),
+                Text('Rupay-Nidhi', style: Theme.of(context).textTheme.headlineLarge),
                 const SizedBox(height: 16),
                 SegmentedButton<bool>(
                   segments: const [
