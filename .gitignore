@@ -1,0 +1,28 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Flutter and Dart
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Editors and system
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets and logs
+.env
+*.log
+
+# Datasets (the merchant JSON files are still included)
+ml-engine/data/processed/
+ml-engine/data/raw/*.csv
+ml-engine/data/raw/*.parquet
