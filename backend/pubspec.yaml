@@ -1,0 +1,8 @@
+name: rupaynidhi_backend
+publish_to: none
+environment:
+  sdk: ^3.5.0
+dependencies:
+  shelf: ^1.4.0
+  postgres: ^3.0.0
+  bcrypt: ^1.1.3
