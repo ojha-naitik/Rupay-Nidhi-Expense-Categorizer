@@ -1,5 +1,4 @@
 # Rupay-Nidhi-Expense-Categorizer
-# Rupaynidhi
 
 An expense categorisation app. Import a bank statement as CSV, see spending by category, and correct any category you disagree with.
 
