@@ -1,18 +1,30 @@
 import 'dart:convert';
+
 import 'package:file_selector/file_selector.dart';
-import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import 'auth.dart';
 import 'results.dart';
+import 'services/api_service.dart';
+import 'services/csv_import_service.dart';
+import 'theme.dart';
+import 'screens/csv_preview_page.dart';
 
-const api = String.fromEnvironment('API', defaultValue: 'http://127.0.0.1:8000');
 late SharedPreferences prefs;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prefs = await SharedPreferences.getInstance();
   runApp(const RupaynidhiApp());
+}
+
+/// The logged-in user, or null. Logins saved without a token are ignored.
+Map<String, dynamic>? savedUser() {
+  final raw = prefs.getString('user');
+  if (raw == null) return null;
+  final user = jsonDecode(raw) as Map<String, dynamic>;
+  return user['token'] == null ? null : user;
 }
 
 class RupaynidhiApp extends StatelessWidget {
@@ -23,17 +35,10 @@ class RupaynidhiApp extends StatelessWidget {
     return MaterialApp(
       title: 'Rupay-Nidhi',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF6F8F7),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF146B55),
-        ),
-        fontFamily: 'Roboto',
-      ),
-      home: prefs.getString('user') == null
+      theme: appTheme(),
+      home: savedUser() == null
           ? const AuthPage()
-          : DashboardPage(user: jsonDecode(prefs.getString('user')!)),
+          : DashboardPage(user: savedUser()!),
     );
   }
 }
@@ -48,70 +53,150 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
+  final CsvImportService _csvService = CsvImportService();
+
+  String get token => widget.user['token'];
+
+  @override
+  void initState() {
+    super.initState();
+    sessionIsValid(token).then((valid) {
+      if (!valid && mounted) logout();
+    });
+  }
+
+  Future<void> logout() async {
+    await endSession(token);
+    await prefs.remove('user');
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const AuthPage()),
+      (_) => false,
+    );
+  }
+
   int tab = 0;
   bool busy = false;
   String get email => widget.user['email'];
   List get history => jsonDecode(prefs.getString('history:$email') ?? '[]');
 
   Future<void> open(List history, int i) async {
-    await Navigator.push(context, MaterialPageRoute(
-        builder: (_) => ResultsPage(email: email, record: history[i])));
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ResultsPage(email: email, record: history[i]),
+      ),
+    );
     if (mounted) setState(() {});
   }
 
   Future<void> importCsv() async {
-    final file = await openFile(acceptedTypeGroups: const [
-      XTypeGroup(label: 'CSV', extensions: ['csv'],
-          mimeTypes: ['text/csv', 'text/comma-separated-values'],
-          uniformTypeIdentifiers: ['public.comma-separated-values-text']),
-    ]);
-    if (file == null) return;
+    if (busy) return;
+
     setState(() => busy = true);
-    String? error;
+
     try {
-      final r = await http.post(Uri.parse('$api/analyze'),
-          headers: {'Content-Type': 'text/csv'}, body: await file.readAsBytes());
-      if (r.statusCode != 200) {
-        error = errorText(r.body);
-      } else {
-        final list = history
-          ..insert(0, {
-            'file': file.name,
-            'when': DateTime.now().toString().substring(0, 16),
-            'transactions': jsonDecode(utf8.decode(r.bodyBytes))['transactions'],
-          });
-        // Browser storage is small, so keep only the latest 10 imports.
-        final kept = list.take(10).toList();
-        await prefs.setString('history:$email', jsonEncode(kept));
-        if (mounted) await open(kept, 0);
+      // 1. Select CSV file.
+      final file = await openFile(
+        acceptedTypeGroups: [
+          const XTypeGroup(label: 'CSV files', extensions: ['csv']),
+        ],
+      );
+
+      if (file == null) return;
+
+      // 2. Read and inspect locally.
+      final bytes = await file.readAsBytes();
+      final inspection = _csvService.inspect(bytes);
+
+      if (!mounted) return;
+
+      // 3. Ask user to confirm detected columns.
+      final mapping = await Navigator.push<Map<String, int?>>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CsvPreviewPage(
+            headers: inspection.headers,
+            rows: inspection.previewRows,
+            initialMapping: inspection.detectedMapping,
+          ),
+        ),
+      );
+
+      if (!mounted || mapping == null) return;
+
+      // 4. Parse transactions using confirmed mapping.
+      final transactions = _csvService.parseWithMapping(inspection, mapping);
+
+      // 5. Categorize on the local backend (merchant list, rules, then model).
+      // If this fails, nothing is saved and the error is shown.
+      final categories = await categorize(token, [
+        for (final t in transactions) t['description'] as String,
+      ]);
+      for (var i = 0; i < transactions.length; i++) {
+        transactions[i]['category'] = categories[i];
       }
+
+      // 6. Save import history locally.
+      final record = {
+        'file': file.name,
+        'when': DateTime.now().toIso8601String(),
+        'transactions': transactions,
+      };
+
+      final previousHistory = List<Map<String, dynamic>>.from(
+        (jsonDecode(prefs.getString('history:$email') ?? '[]') as List).map(
+          (item) => Map<String, dynamic>.from(item),
+        ),
+      );
+
+      previousHistory.insert(0, record);
+
+      await prefs.setString(
+        'history:$email',
+        jsonEncode(previousHistory.take(10).toList()),
+      );
+
+      if (!mounted) return;
+
+      // 7. Open imported results.
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ResultsPage(email: email, record: record),
+        ),
+      );
+    } on SessionExpired {
+      if (mounted) await logout();
     } catch (e) {
-      error = 'Import failed: $e';
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('CSV import failed: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+      }
     }
-    if (!mounted) return;
-    setState(() => busy = false);
-    if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
   }
 
   void showProfile() => showDialog(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          icon: CircleAvatar(radius: 32, child: Text(widget.user['name'][0].toUpperCase())),
-          title: Text(widget.user['name']),
-          content: Text(email, textAlign: TextAlign.center),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await prefs.remove('user');
-                if (!mounted) return;
-                Navigator.pushAndRemoveUntil(context,
-                    MaterialPageRoute(builder: (_) => const AuthPage()), (_) => false);
-              },
-              child: const Text('Log out'),
-            ),
-          ],
-        ),
-      );
+    context: context,
+    builder: (dialog) => AlertDialog(
+      icon: CircleAvatar(
+        radius: 32,
+        child: Text(widget.user['name'][0].toUpperCase()),
+      ),
+      title: Text(widget.user['name']),
+      content: Text(email, textAlign: TextAlign.center),
+      actions: [TextButton(onPressed: logout, child: const Text('Log out'))],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -122,62 +207,98 @@ class _DashboardPageState extends State<DashboardPage> {
       appBar: AppBar(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
-        title: Row(children: [
-          Image.asset('assets/logo.png', height: 32),
-          const SizedBox(width: 10),
-          const Text('Rupay-Nidhi', style: TextStyle(fontWeight: FontWeight.bold, color: DashboardPage.dark)),
-        ]),
+        title: Row(
+          children: [
+            Image.asset('assets/logo.png', height: 32),
+            const SizedBox(width: 10),
+            const Text(
+              'Rupay-Nidhi',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: DashboardPage.dark,
+              ),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Profile',
             onPressed: showProfile,
-            icon: const CircleAvatar(
-              backgroundColor: Color(0xFFE0EEE8),
-              child: Icon(Icons.person, color: DashboardPage.green),
+            icon: const Icon(
+              Icons.account_circle_outlined,
+              color: DashboardPage.green,
             ),
           ),
           const SizedBox(width: 12),
         ],
       ),
-      body: Row(children: [
-        if (wide) Sidebar(selected: tab, onSelect: select),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(wide ? 28 : 16),
-            child: switch (tab) {
-              0 => DashboardContent(
+      body: Row(
+        children: [
+          if (wide) Sidebar(selected: tab, onSelect: select),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(wide ? 28 : 16),
+              child: switch (tab) {
+                0 => DashboardContent(
                   name: widget.user['name'],
                   latest: past.isEmpty ? null : past.first,
                   busy: busy,
                   onImport: importCsv,
                   onOpen: () => open(past, 0),
                 ),
-              1 => Column(children: [
-                  for (final c in categories)
-                    ListTile(leading: Icon(c.$2, color: c.$3), title: Text(c.$1)),
-                ]),
-              _ => Column(children: [
-                  if (past.isEmpty) const Text('No imports yet. Import a CSV from the Dashboard.'),
-                  for (var i = 0; i < past.length; i++)
-                    ListTile(
-                      title: Text(past[i]['file']),
-                      subtitle: Text('${past[i]['when']}, ${past[i]['transactions'].length} transactions'),
-                      onTap: () => open(past, i),
-                    ),
-                ]),
-            },
+                1 => CategoryGrid(
+                  rows: past.isEmpty ? const [] : past.first['transactions'],
+                  onOpen: past.isEmpty ? null : () => open(past, 0),
+                ),
+                _ => Column(
+                  children: [
+                    if (past.isEmpty)
+                      const Text(
+                        'No imports yet. Import a CSV from the Dashboard.',
+                      ),
+                    for (var i = 0; i < past.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: HoverCard(
+                          onTap: () => open(past, i),
+                          child: ListTile(
+                            leading: const Icon(
+                              Icons.description_outlined,
+                              color: primary,
+                            ),
+                            title: Text(past[i]['file']),
+                            subtitle: Text(
+                              '${past[i]['when'].toString().split('T').first}, ${past[i]['transactions'].length} transactions',
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              },
+            ),
           ),
-        ),
-      ]),
+        ],
+      ),
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
               selectedIndex: tab,
               onDestinationSelected: select,
               destinations: const [
-                NavigationDestination(icon: Icon(Icons.dashboard_outlined), label: 'Dashboard'),
-                NavigationDestination(icon: Icon(Icons.category_outlined), label: 'Categories'),
-                NavigationDestination(icon: Icon(Icons.history), label: 'Recent history'),
+                NavigationDestination(
+                  icon: Icon(Icons.dashboard_outlined),
+                  label: 'Dashboard',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.category_outlined),
+                  label: 'Categories',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.history),
+                  label: 'Recent history',
+                ),
               ],
             ),
     );
@@ -213,10 +334,15 @@ class Sidebar extends StatelessWidget {
             (Icons.category_outlined, 'Categories'),
             (Icons.history, 'Recent history'),
           ].indexed)
-            SidebarItem(icon: item.$1, label: item.$2, selected: selected == i, onTap: () => onSelect(i)),
+            SidebarItem(
+              icon: item.$1,
+              label: item.$2,
+              selected: selected == i,
+              onTap: () => onSelect(i),
+            ),
           const Spacer(),
           const Divider(),
-          
+
           const SizedBox(height: 12),
           const Text(
             'PRIVATE BY DESIGN',
@@ -257,7 +383,10 @@ class SidebarItem extends StatelessWidget {
         child: ListTile(
           dense: true,
           onTap: onTap,
-          leading: Icon(icon, color: selected ? DashboardPage.green : Colors.blueGrey),
+          leading: Icon(
+            icon,
+            color: selected ? DashboardPage.green : Colors.blueGrey,
+          ),
           title: Text(
             label,
             style: TextStyle(
@@ -273,8 +402,14 @@ class SidebarItem extends StatelessWidget {
 }
 
 class DashboardContent extends StatelessWidget {
-  const DashboardContent({super.key, required this.name, required this.latest,
-      required this.busy, required this.onImport, required this.onOpen});
+  const DashboardContent({
+    super.key,
+    required this.name,
+    required this.latest,
+    required this.busy,
+    required this.onImport,
+    required this.onOpen,
+  });
   final String name;
   final Map<String, dynamic>? latest;
   final bool busy;
@@ -286,62 +421,90 @@ class DashboardContent extends StatelessWidget {
     double sum(String k) => rows.fold(0.0, (s, t) => s + t[k]);
     String money(double v) => '₹ ${v.toStringAsFixed(2)}';
     final hour = DateTime.now().hour;
-    final greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    final greet = hour < 12
+        ? 'Good morning'
+        : hour < 17
+        ? 'Good afternoon'
+        : 'Good evening';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          '$greet, $name!',
-          style: const TextStyle(
-            fontSize: 27,
-            fontWeight: FontWeight.bold,
-            color: DashboardPage.dark,
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(26),
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$greet, $name!',
+                style: const TextStyle(
+                  fontSize: 27,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Import a bank statement (CSV) to see where your money goes.',
+                style: TextStyle(color: Colors.white, fontSize: 15),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: busy ? null : onImport,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: primary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 18,
+                  ),
+                ),
+                icon: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.upload_file),
+                label: Text(busy ? 'Importing' : 'Import CSV'),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 6),
-        const Text(
-          'Here is your financial overview.',
-          style: TextStyle(color: Colors.blueGrey),
-        ),
-        const SizedBox(height: 10),
-        const Text(
-          'Rupay-Nidhi sorts your bank transactions into categories. '
-          'Import a CSV file to see your income, expenses and spending by category.',
-          style: TextStyle(fontSize: 17, color: Colors.blueGrey, height: 1.5),
-        ),
-        const SizedBox(height: 26),
-
-        busy
-            ? const CircularProgressIndicator()
-            : FilledButton.icon(onPressed: onImport,
-                icon: const Icon(Icons.upload_file), label: const Text('Import CSV')),
         const SizedBox(height: 20),
         LayoutBuilder(
           builder: (context, constraints) {
             final columns = constraints.maxWidth > 900
                 ? 3
                 : constraints.maxWidth > 550
-                    ? 2
-                    : 1;
+                ? 2
+                : 1;
 
             final cards = [
               SummaryCard(
                 title: 'Net flow',
-                amount: money(sum('credit') - sum('debit')),
+                onTap: rows.isEmpty ? null : onOpen,
+                value: sum('credit') - sum('debit'),
                 subtitle: 'Latest import',
                 icon: Icons.account_balance_wallet_outlined,
                 color: DashboardPage.green,
               ),
               SummaryCard(
                 title: 'Income',
-                amount: money(sum('credit')),
+                onTap: rows.isEmpty ? null : onOpen,
+                value: sum('credit'),
                 subtitle: 'Latest import',
                 icon: Icons.trending_up,
                 color: Color(0xFF278B72),
               ),
               SummaryCard(
                 title: 'Expenses',
-                amount: money(sum('debit')),
+                onTap: rows.isEmpty ? null : onOpen,
+                value: sum('debit'),
                 subtitle: 'Latest import',
                 icon: Icons.trending_down,
                 color: Color(0xFFD18A39),
@@ -354,7 +517,7 @@ class DashboardContent extends StatelessWidget {
               physics: const NeverScrollableScrollPhysics(),
               crossAxisSpacing: 16,
               mainAxisSpacing: 16,
-              childAspectRatio: columns == 1 ? 3.1 : 1.8,
+              childAspectRatio: columns == 1 ? 2.5 : 1.8,
               children: cards,
             );
           },
@@ -378,18 +541,26 @@ class DashboardContent extends StatelessWidget {
           child: Column(
             children: [
               if (rows.isEmpty)
-                const Padding(padding: EdgeInsets.all(18), child: Text('Import a CSV to see transactions.')),
+                const Padding(
+                  padding: EdgeInsets.all(18),
+                  child: Text('Import a CSV to see transactions.'),
+                ),
               for (final t in rows.take(4))
                 TransactionTile(
                   title: t['description'],
-                  category: t['category'],
-                  amount: t['debit'] > 0 ? '- ${money(t['debit'] * 1.0)}' : '+ ${money(t['credit'] * 1.0)}',
+                  category: t['userCategory'] ?? t['category'],
+                  amount: t['debit'] > 0
+                      ? '- ${money(t['debit'] * 1.0)}'
+                      : '+ ${money(t['credit'] * 1.0)}',
                   icon: Icons.receipt_long_outlined,
                   color: DashboardPage.green,
                   isIncome: t['debit'] == 0,
                 ),
               if (rows.isNotEmpty)
-                TextButton(onPressed: onOpen, child: const Text('See chart and all transactions')),
+                TextButton(
+                  onPressed: onOpen,
+                  child: const Text('See chart and all transactions'),
+                ),
             ],
           ),
         ),
@@ -413,11 +584,7 @@ class DashboardContent extends StatelessWidget {
           ),
           child: const Row(
             children: [
-              Icon(
-                Icons.shield_outlined,
-                size: 35,
-                color: DashboardPage.green,
-              ),
+              Icon(Icons.shield_outlined, size: 35, color: DashboardPage.green),
               SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -434,10 +601,7 @@ class DashboardContent extends StatelessWidget {
                     Text(
                       'Transaction processing and categorization '
                       'run on your own computer.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.blueGrey,
-                      ),
+                      style: TextStyle(fontSize: 12, color: Colors.blueGrey),
                     ),
                   ],
                 ),
@@ -453,64 +617,111 @@ class DashboardContent extends StatelessWidget {
 
 class SummaryCard extends StatelessWidget {
   final String title;
-  final String amount;
+  final double value;
   final String subtitle;
   final IconData icon;
   final Color color;
+  final VoidCallback? onTap;
 
   const SummaryCard({
     super.key,
     required this.title,
-    required this.amount,
+    required this.value,
     required this.subtitle,
     required this.icon,
     required this.color,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
+    return HoverCard(
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
             children: [
-              Icon(icon, color: color),
-              const SizedBox(width: 8),
+              CircleAvatar(
+                radius: 17,
+                backgroundColor: color.withValues(alpha: 0.12),
+                child: Icon(icon, color: color, size: 19),
+              ),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    color: Colors.blueGrey,
-                    fontSize: 13,
-                  ),
-                ),
+                child: Text(title, style: const TextStyle(color: muted)),
               ),
             ],
           ),
-          Text(
-            amount,
-            style: const TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-              color: DashboardPage.dark,
+          // Counts up to the new total after an import.
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: value),
+            duration: const Duration(milliseconds: 700),
+            curve: Curves.easeOut,
+            builder: (_, v, _) => FittedBox(
+              child: Text(
+                '₹ ${v.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: ink,
+                ),
+              ),
             ),
           ),
-          Text(
-            subtitle,
-            style: const TextStyle(
-              fontSize: 11,
-              color: Colors.blueGrey,
-            ),
-          ),
+          Text(subtitle, style: const TextStyle(fontSize: 11, color: muted)),
         ],
       ),
+    );
+  }
+}
+
+class CategoryGrid extends StatelessWidget {
+  const CategoryGrid({super.key, required this.rows, this.onOpen});
+  final List rows;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 14,
+      runSpacing: 14,
+      children: [
+        for (final c in categories)
+          SizedBox(
+            width: 250,
+            child: Builder(
+              builder: (_) {
+                final mine = rows.where(
+                  (t) => (t['userCategory'] ?? t['category']) == c.$1,
+                );
+                final spent = mine.fold(0.0, (s, t) => s + t['debit']);
+                return HoverCard(
+                  onTap: mine.isEmpty ? null : onOpen,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: c.$3.withValues(alpha: 0.12),
+                        child: Icon(c.$2, color: c.$3),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        c.$1,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        '${mine.length} transactions, ₹${spent.toStringAsFixed(2)} spent',
+                        style: const TextStyle(fontSize: 12, color: muted),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
     );
   }
 }
@@ -536,20 +747,14 @@ class TransactionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: 16,
-        vertical: 5,
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
       leading: CircleAvatar(
         backgroundColor: color.withValues(alpha: 0.12),
         child: Icon(icon, color: color),
       ),
       title: Text(
         title,
-        style: const TextStyle(
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
       ),
       subtitle: Text(category),
       trailing: Text(

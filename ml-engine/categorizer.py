@@ -62,6 +62,7 @@ class RupaynidhiCategorizer:
         self.sorted_default_names = sorted(
             self.merchant_defaults.keys(), key=len, reverse=True
         )
+        self.patterns: dict[str, re.Pattern] = {}
         self.manual_review_transactions: list[dict[str, Any]] = []
 
     @staticmethod
@@ -77,12 +78,25 @@ class RupaynidhiCategorizer:
         value = re.sub(r"\s+", " ", value)
         return value.strip()
 
+    def _contains_phrase(self, transaction: str, phrase: str) -> bool:
+        if phrase not in transaction:  # cheap check before the regex
+            return False
+        pattern = self.patterns.get(phrase)
+        if pattern is None:
+            pattern = self.patterns[phrase] = re.compile(
+                r"(?<![A-Z0-9])" + re.escape(phrase) + r"(?![A-Z0-9])"
+            )
+        return bool(pattern.search(transaction))
+
     @staticmethod
-    def _contains_phrase(transaction: str, phrase: str) -> bool:
-        phrase = re.escape(phrase)
-        return bool(
-            re.search(r"(?<![A-Z0-9])" + phrase + r"(?![A-Z0-9])", transaction)
-        )
+    def _remove_bank_noise(transaction: str) -> str:
+        """Drop UPI handle domains and bank names, which are not the merchant."""
+        text = re.sub(r"@[A-Z0-9.]+", " ", transaction)
+        if re.match(r"(UPI|IMPS)\b", text):
+            bank = (r"(?<=[/-])\s*(HDFC|ICICI|AXIS|KOTAK|YES|SBI|SBIN|YESB|UTIB|PUNB|BARB|"
+                    r"STATE BANK OF INDIA|KOTAK MAHINDRA)( BANK)?( LTD)?\s*(?=[/-]|$)")
+            text = re.sub(bank, " ", text)
+        return text
 
     def _build_merchant_maps(self):
         for merchant in self.merchants:
@@ -154,6 +168,25 @@ class RupaynidhiCategorizer:
 
         return None, None
 
+    @staticmethod
+    def _useful_text(transaction: str) -> str:
+        """Keep who was paid; drop bank codes, reference numbers and branch.
+
+        Input is upper case, for example
+        WDL TFR UPI/DR/6245/MANISH P/YESB/paytm.s1oi/Sent 00976 AT 03849 GUNA
+        """
+        text = re.sub(r"\s+AT\s+\d{3,6}\s+[A-Z .]+$", "", transaction)
+        upi = re.search(r"UPI/(?:DR|CR)/\d+/([^/]*)(?:/[^/]*(?:/([^/]*))?)?", text)
+        if upi:
+            payee, handle = upi.group(1), upi.group(2) or ""
+            handle = handle.split("@")[0]
+            # A payment app's ID says how it was paid, not who was paid.
+            if re.match(r"\s*(PAYTM|GPAY|PHONEPE|BHARATPE|OK[A-Z]+|Q\d|\d)", handle):
+                handle = ""
+            return f"{payee.strip()} {handle.strip()}".strip()
+        text = re.sub(r"\b(WDL|DEP) TFR\b|\b\d{5,}\b", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
     def categorize(self, transaction: str) -> dict[str, Any]:
         if not isinstance(transaction, str) or not transaction.strip():
             return {
@@ -166,8 +199,11 @@ class RupaynidhiCategorizer:
         original = transaction.strip()
         normalized = self._normalise(original)
 
+        useful = self._useful_text(normalized)
+        matchable = self._remove_bank_noise(useful)
+
         # 1. Merchant database
-        category, matched_merchant = self._merchant_category(normalized)
+        category, matched_merchant = self._merchant_category(matchable)
         if category:
             return {
                 "transaction": original,
@@ -179,7 +215,7 @@ class RupaynidhiCategorizer:
         # 2. Explicit keyword rules (longest phrase first)
         for keyword in sorted(self.keyword_rules, key=len, reverse=True):
             phrase = self._normalise(keyword)
-            if phrase and self._contains_phrase(normalized, phrase):
+            if phrase and self._contains_phrase(matchable, phrase):
                 return {
                     "transaction": original,
                     "category": self.keyword_rules[keyword],
@@ -189,8 +225,8 @@ class RupaynidhiCategorizer:
 
         # 3. ML model
         try:
-            prediction = self.model.predict([original])[0]
-            scores = self.model.decision_function([original])
+            prediction = self.model.predict([useful])[0]
+            scores = self.model.decision_function([useful])
             # LinearSVC multiclass returns one score per class. This is a
             # decision margin, NOT a calibrated probability.
             score_values = scores[0] if getattr(scores, "ndim", 1) > 1 else scores

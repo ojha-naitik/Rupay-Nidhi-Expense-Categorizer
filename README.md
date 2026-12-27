@@ -18,7 +18,7 @@ An expense categorisation app. Import a bank statement as CSV, see spending by c
 | Frontend | Flutter (web) |
 | Backend | Dart (`shelf`) |
 | Database | PostgreSQL |
-| Model | Python, scikit-learn 1.7.2 |
+| Model | Python, scikit-learn 1.7.2 (run by the backend) |
 
 ## Project structure
 
@@ -98,4 +98,4 @@ Charity & Donations, Entertainment & Recreation, Financial Services, Food & Dini
 
 ## Limitations
 
-For local use only. The import endpoint does not check who is logged in, and the connection is not encrypted.
+For local use only: the connection is not encrypted. Import history is stored in the browser, not in PostgreSQL. Logins use 7-day sessions stored in PostgreSQL.

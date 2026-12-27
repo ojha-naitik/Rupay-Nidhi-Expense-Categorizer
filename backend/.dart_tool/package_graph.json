@@ -8,10 +8,16 @@
       "version": "0.0.0",
       "dependencies": [
         "bcrypt",
+        "crypto",
         "postgres",
         "shelf"
       ],
       "devDependencies": []
+    },
+    {
+      "name": "crypto",
+      "version": "3.0.8",
+      "dependencies": []
     },
     {
       "name": "bcrypt",
@@ -88,11 +94,6 @@
     {
       "name": "collection",
       "version": "1.19.1",
-      "dependencies": []
-    },
-    {
-      "name": "crypto",
-      "version": "3.0.8",
       "dependencies": []
     },
     {

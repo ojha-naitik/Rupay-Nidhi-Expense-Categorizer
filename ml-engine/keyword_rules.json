@@ -1,4 +1,8 @@
 {
+  "PETROL": "Transportation",
+  "PETRO": "Transportation",
+  "PETROLEUM": "Transportation",
+  "MPPKVVCL": "Utilities & Services",
   "CREDIT CARD BILL PAYMENT": "Financial Services",
   "CREDIT CARD PAYMENT": "Financial Services",
   "ELECTRICITY BILL PAYMENT": "Utilities & Services",

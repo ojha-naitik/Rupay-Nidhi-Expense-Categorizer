@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
 import 'package:bcrypt/bcrypt.dart';
+import 'package:crypto/crypto.dart';
 import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as io;
@@ -9,160 +12,193 @@ final env = Platform.environment;
 late Connection db;
 
 Future<Connection> connect(String name) => Connection.open(
-    Endpoint(host: 'localhost', database: name, username: env['PGUSER'] ?? 'postgres',
-        password: env['PGPASSWORD'] ?? 'postgres'),
-    settings: const ConnectionSettings(sslMode: SslMode.disable));
+      Endpoint(
+        host: env['PGHOST'] ?? 'localhost',
+        port: int.parse(env['PGPORT'] ?? '5432'),
+        database: name,
+        username: env['PGUSER'] ?? 'postgres',
+        password: env['PGPASSWORD'] ?? 'postgres',
+      ),
+      settings: const ConnectionSettings(sslMode: SslMode.disable),
+    );
 
-Response reply(Object body, [int status = 200]) =>
-    Response(status, body: jsonEncode(body), headers: {'content-type': 'application/json; charset=utf-8'});
+Response reply(Object body, [int status = 200]) => Response(status,
+    body: jsonEncode(body),
+    headers: {'content-type': 'application/json; charset=utf-8'});
 
 Future<void> main() async {
   final admin = await connect('postgres');
-  final found = await admin.execute("SELECT 1 FROM pg_database WHERE datname='rupaynidhi'");
+  final found = await admin
+      .execute("SELECT 1 FROM pg_database WHERE datname='rupaynidhi'");
   if (found.isEmpty) await admin.execute('CREATE DATABASE rupaynidhi');
   await admin.close();
+
   db = await connect('rupaynidhi');
-  await db.execute('CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL)');
+  await db.execute('CREATE TABLE IF NOT EXISTS users('
+      'email TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL)');
+  await db.execute('CREATE TABLE IF NOT EXISTS sessions('
+      'token_hash TEXT PRIMARY KEY, '
+      'email TEXT NOT NULL REFERENCES users(email) ON DELETE CASCADE, '
+      'expires_at TIMESTAMPTZ NOT NULL)');
+
   await io.serve(handle, InternetAddress.loopbackIPv4, 8000);
   print('Backend ready on http://127.0.0.1:8000');
 }
 
 Future<Response> handle(Request req) async {
   final origin = req.headers['origin'] ?? '';
-  final local = RegExp(r'^http://(localhost|127\.0\.0\.1)(:\d+)?$').hasMatch(origin);
-  if (origin.isNotEmpty && !local) return reply({'detail': 'Origin not allowed.'}, 403);
-  final cors = {'access-control-allow-origin': origin, 'access-control-allow-headers': 'content-type'};
+  final local =
+      RegExp(r'^http://(localhost|127\.0\.0\.1)(:\d+)?$').hasMatch(origin);
+  if (origin.isNotEmpty && !local) {
+    return reply({'detail': 'Origin not allowed.'}, 403);
+  }
+  final cors = {
+    'access-control-allow-origin': origin,
+    'access-control-allow-headers': 'content-type, authorization',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+  };
   if (req.method == 'OPTIONS') return Response.ok('', headers: cors);
+
   Response res;
   try {
-    res = switch (req.url.path) {
-      'signup' => await auth(req, true),
-      'login' => await auth(req, false),
-      'analyze' => await analyze(req),
+    res = switch ((req.method, req.url.path)) {
+      ('POST', 'signup') => await signup(req),
+      ('POST', 'login') => await login(req),
+      ('GET', 'me') => await me(req),
+      ('POST', 'logout') => await logout(req),
+      ('POST', 'categorize') => await categorize(req),
       _ => reply({'detail': 'Not found.'}, 404),
     };
-  } catch (e) {
-    stderr.writeln(e);
+  } on FormatException {
+    res = reply({'detail': 'Invalid request.'}, 400);
+  } catch (e, stack) {
+    stderr.writeln('$e\n$stack');
     res = reply({'detail': 'Server error. Check the backend window.'}, 500);
   }
   return res.change(headers: cors);
 }
 
-Future<Response> auth(Request req, bool signup) async {
-  final body = jsonDecode(await req.readAsString());
-  final email = (body['email'] as String).trim().toLowerCase();
-  final name = (body['name'] as String? ?? '').trim();
-  final password = body['password'] as String;
-  final size = utf8.encode(password).length;
-  if (signup) {
-    if (name.isEmpty || !RegExp(r'^[a-z0-9._+-]+@gmail\.com$').hasMatch(email) || size < 8 || size > 72) {
-      return reply({'detail': 'Enter a name, a Gmail address and a password of 8 to 72 characters.'}, 400);
-    }
-    final added = await db.execute(
-        Sql.named('INSERT INTO users VALUES (@e,@n,@h) ON CONFLICT DO NOTHING RETURNING email'),
-        parameters: {'e': email, 'n': name, 'h': BCrypt.hashpw(password, BCrypt.gensalt())});
-    if (added.isEmpty) return reply({'detail': 'This Gmail is already registered. Log in instead.'}, 409);
-    return reply({'name': name, 'email': email});
-  }
-  final rows = await db.execute(Sql.named('SELECT name, password_hash FROM users WHERE email=@e'),
-      parameters: {'e': email});
-  if (rows.isEmpty || size > 72 || !BCrypt.checkpw(password, rows.first[1] as String)) {
-    return reply({'detail': 'Wrong Gmail or password.'}, 401);
-  }
-  return reply({'name': rows.first[0], 'email': email});
-}
-
-List<List<String>> parseCsv(String text) {
-  final rows = <List<String>>[];
-  var row = <String>[];
-  final cell = StringBuffer();
-  var quoted = false;
-  void endCell() {
-    row.add(cell.toString().trim());
-    cell.clear();
-  }
-  for (var i = 0; i < text.length; i++) {
-    final c = text[i];
-    if (c == '"') {
-      if (quoted && i + 1 < text.length && text[i + 1] == '"') {
-        cell.write('"');
-        i++;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (c == ',' && !quoted) {
-      endCell();
-    } else if (c == '\n' && !quoted) {
-      endCell();
-      rows.add(row);
-      row = [];
-    } else {
-      cell.write(c);
-    }
-  }
-  endCell();
-  rows.add(row);
-  return rows;
-}
-
-double number(String s) =>
-    double.tryParse(RegExp(r'-?\d+(\.\d+)?').firstMatch(s.replaceAll(',', ''))?[0] ?? '') ?? 0;
-
-Future<List<dynamic>> predict(List<String> descriptions) async {
-  final process = await Process.start(env['PYTHON'] ?? 'python', ['../ml-engine/predict.py']);
-  final out = process.stdout.transform(utf8.decoder).join();
-  final err = process.stderr.transform(utf8.decoder).join();
-  process.stdin.add(utf8.encode(jsonEncode(descriptions)));
-  await process.stdin.close();
-  if (await process.exitCode != 0) throw Exception(await err);
-  return jsonDecode(await out);
-}
-
-Future<Response> analyze(Request req) async {
+Future<Map<String, dynamic>> readJson(Request req) async {
   final bytes = <int>[];
   await for (final chunk in req.read()) {
     bytes.addAll(chunk);
-    if (bytes.length > 5000000) return reply({'detail': 'CSV must be under 5 MB.'}, 413);
+    if (bytes.length > 2000000) throw const FormatException('Too large');
   }
-  final rows = parseCsv(utf8.decode(bytes, allowMalformed: true).replaceFirst('\uFEFF', ''));
-  const desc = ['transaction description', 'description', 'narration', 'particulars', 'transaction details', 'details', 'remarks'];
-  List<String> clean(List<String> r) => [
-        for (final h in r)
-          h.toLowerCase().replaceAll(RegExp(r'\(.*?\)|[._]'), ' ').trim().replaceAll(RegExp(r'\s+'), ' ')
-      ];
-  final start = rows.indexWhere((r) => clean(r).any(desc.contains));
-  if (start < 0) return reply({'detail': 'No Description or Narration column found.'}, 400);
-  final head = clean(rows[start]);
-  int col(List<String> names) => head.indexWhere(names.contains);
-  final d = col(desc);
-  final dr = col(['debit', 'withdrawal', 'withdrawal amt', 'withdrawal amount', 'debit amount']);
-  final cr = col(['credit', 'deposit', 'deposit amt', 'deposit amount', 'credit amount']);
-  final am = col(['amount', 'transaction amount', 'amt']);
-  final ty = col(['type', 'dr/cr', 'cr/dr', 'transaction type']);
-  final dt = col(['date', 'transaction date', 'txn date', 'value date']);
-  String at(List<String> r, int i) => i >= 0 && i < r.length ? r[i] : '';
-  final body = rows.skip(start + 1).where((r) => at(r, d).isNotEmpty).toList();
-  if (body.isEmpty) return reply({'detail': 'The CSV has no transactions.'}, 400);
-  final signed = body.any((r) => number(at(r, am)) < 0);
-  final found = await predict([for (final r in body) at(r, d)]);
-  return reply({
-    'transactions': [
-      for (var i = 0; i < body.length; i++) () {
-        final r = body[i];
-        var debit = number(at(r, dr)).abs(), credit = number(at(r, cr)).abs();
-        if (dr < 0 && cr < 0) {
-          final value = number(at(r, am));
-          final mark = (ty >= 0 ? at(r, ty) : at(r, am)).toLowerCase();
-          final isCredit = RegExp(r'cr$|credit').hasMatch(mark)
-              ? true
-              : RegExp(r'dr$|debit').hasMatch(mark)
-                  ? false
-                  : signed ? value > 0 : found[i] == 'Income';
-          debit = isCredit ? 0 : value.abs();
-          credit = isCredit ? value.abs() : 0;
-        }
-        return {'date': at(r, dt), 'description': at(r, d), 'debit': debit, 'credit': credit, 'category': found[i]};
-      }()
-    ]
-  });
+  final body = jsonDecode(utf8.decode(bytes));
+  if (body is! Map<String, dynamic>) throw const FormatException('Not an object');
+  return body;
+}
+
+String text(Map<String, dynamic> body, String key) {
+  final value = body[key];
+  return value is String ? value : '';
+}
+
+String hashToken(String token) => sha256.convert(utf8.encode(token)).toString();
+
+String? tokenOf(Request req) {
+  final header = req.headers['authorization'] ?? '';
+  return header.startsWith('Bearer ') ? header.substring(7) : null;
+}
+
+/// Creates a 7-day session. Only the token's hash is stored.
+Future<Response> startSession(String name, String email) async {
+  final random = Random.secure();
+  final token = base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
+  await db.execute('DELETE FROM sessions WHERE expires_at < now()');
+  await db.execute(
+      Sql.named("INSERT INTO sessions VALUES (@t, @e, now() + interval '7 days')"),
+      parameters: {'t': hashToken(token), 'e': email});
+  return reply({'name': name, 'email': email, 'token': token});
+}
+
+Future<({String name, String email})?> currentUser(Request req) async {
+  final token = tokenOf(req);
+  if (token == null) return null;
+  final rows = await db.execute(
+      Sql.named('SELECT u.name, u.email FROM sessions s '
+          'JOIN users u ON u.email = s.email '
+          'WHERE s.token_hash = @t AND s.expires_at > now()'),
+      parameters: {'t': hashToken(token)});
+  if (rows.isEmpty) return null;
+  return (name: rows.first[0] as String, email: rows.first[1] as String);
+}
+
+Response get expired => reply({'detail': 'Please log in again.'}, 401);
+
+Future<Response> signup(Request req) async {
+  final body = await readJson(req);
+  final email = text(body, 'email').trim().toLowerCase();
+  final name = text(body, 'name').trim();
+  final password = text(body, 'password');
+  final size = utf8.encode(password).length;
+  if (name.isEmpty ||
+      !RegExp(r'^[a-z0-9._+-]+@gmail\.com$').hasMatch(email) ||
+      size < 8 ||
+      size > 72) {
+    return reply({
+      'detail': 'Enter a name, a Gmail address and a password of 8 to 72 characters.'
+    }, 400);
+  }
+  final added = await db.execute(
+      Sql.named('INSERT INTO users VALUES (@e, @n, @h) '
+          'ON CONFLICT DO NOTHING RETURNING email'),
+      parameters: {
+        'e': email,
+        'n': name,
+        'h': BCrypt.hashpw(password, BCrypt.gensalt()),
+      });
+  if (added.isEmpty) {
+    return reply({'detail': 'This Gmail is already registered. Log in instead.'}, 409);
+  }
+  return startSession(name, email);
+}
+
+Future<Response> login(Request req) async {
+  final body = await readJson(req);
+  final email = text(body, 'email').trim().toLowerCase();
+  final password = text(body, 'password');
+  final rows = await db.execute(
+      Sql.named('SELECT name, password_hash FROM users WHERE email = @e'),
+      parameters: {'e': email});
+  if (rows.isEmpty ||
+      utf8.encode(password).length > 72 ||
+      !BCrypt.checkpw(password, rows.first[1] as String)) {
+    return reply({'detail': 'Wrong Gmail or password.'}, 401);
+  }
+  return startSession(rows.first[0] as String, email);
+}
+
+Future<Response> me(Request req) async {
+  final user = await currentUser(req);
+  return user == null ? expired : reply({'name': user.name, 'email': user.email});
+}
+
+Future<Response> logout(Request req) async {
+  final token = tokenOf(req);
+  if (token != null) {
+    await db.execute(Sql.named('DELETE FROM sessions WHERE token_hash = @t'),
+        parameters: {'t': hashToken(token)});
+  }
+  return reply({'ok': true});
+}
+
+Future<Response> categorize(Request req) async {
+  if (await currentUser(req) == null) return expired;
+  final list = (await readJson(req))['descriptions'];
+  if (list is! List || list.length > 5000 || list.any((d) => d is! String)) {
+    return reply({'detail': 'Send 1 to 5000 transaction descriptions.'}, 400);
+  }
+
+  final process = await Process.start(
+      env['PYTHON'] ?? 'python', ['../ml-engine/predict.py']);
+  final out = process.stdout.transform(utf8.decoder).join();
+  final err = process.stderr.transform(utf8.decoder).join();
+  process.stdin.add(utf8.encode(jsonEncode(list)));
+  await process.stdin.close();
+  if (await process.exitCode != 0) {
+    stderr.writeln(await err);
+    return reply({'detail': 'The ML model failed. Check the backend window.'}, 500);
+  }
+  return reply({'categories': jsonDecode(await out)});
 }
