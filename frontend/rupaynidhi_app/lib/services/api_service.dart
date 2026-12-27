@@ -1,11 +1,30 @@
+
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const api = String.fromEnvironment(
-  'API',
-  defaultValue: 'http://127.0.0.1:8000',
-);
+// Leave API empty for Flutter Web production.
+// It will automatically use the website's own domain.
+// For a separately hosted API, supply --dart-define=API=https://...
+const api = String.fromEnvironment('API', defaultValue: '');
+
+Uri apiUri(String path) {
+  if (api.isNotEmpty) {
+    return Uri.parse(api).resolve('/$path');
+  }
+
+  final origin = Uri.base;
+  if (origin.host == 'localhost' || origin.host == '127.0.0.1') {
+    return Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: 8000,
+      path: '/$path',
+    );
+  }
+
+  return origin.resolve('/$path');
+}
 
 class SessionExpired implements Exception {}
 
@@ -14,11 +33,12 @@ Map<String, String> _headers(String? token) => {
   if (token != null) 'Authorization': 'Bearer $token',
 };
 
-/// Returns false only when the server says the session is no longer valid.
-/// An unreachable server does not log the person out.
 Future<bool> sessionIsValid(String token) async {
   try {
-    final r = await http.get(Uri.parse('$api/me'), headers: _headers(token));
+    final r = await http.get(
+      apiUri('me'),
+      headers: _headers(token),
+    );
     return r.statusCode != 401;
   } catch (_) {
     return true;
@@ -27,20 +47,34 @@ Future<bool> sessionIsValid(String token) async {
 
 Future<void> endSession(String token) async {
   try {
-    await http.post(Uri.parse('$api/logout'), headers: _headers(token));
-  } catch (_) {
-    // Logging out on this device still works if the server is down.
-  }
+    await http.post(
+      apiUri('logout'),
+      headers: _headers(token),
+    );
+  } catch (_) {}
 }
 
-Future<List<String>> categorize(String token, List<String> descriptions) async {
+Future<List<String>> categorize(
+  String token,
+  List<String> descriptions,
+) async {
   final r = await http.post(
-    Uri.parse('$api/categorize'),
+    apiUri('categorize'),
     headers: _headers(token),
     body: jsonEncode({'descriptions': descriptions}),
   );
-  if (r.statusCode == 401) throw SessionExpired();
+
+  if (r.statusCode == 401) {
+    throw SessionExpired();
+  }
+
+  if (r.statusCode != 200) {
+    throw Exception(
+      'Categorization failed (${r.statusCode}): ${r.body}',
+    );
+  }
+
   final body = jsonDecode(r.body);
-  if (r.statusCode != 200) throw Exception(body['detail']);
+
   return List<String>.from(body['categories']);
 }

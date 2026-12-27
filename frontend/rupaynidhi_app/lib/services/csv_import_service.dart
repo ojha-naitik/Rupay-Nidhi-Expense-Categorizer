@@ -51,8 +51,9 @@ class CsvImportService {
         rows = parsed;
       }
     }
-    if (rows.isEmpty)
+    if (rows.isEmpty) {
       throw const FormatException('No rows found in this file.');
+    }
 
     final headerIndex = _findHeaderRow(rows);
     final data = rows.sublist(headerIndex + 1); // -1 keeps every row

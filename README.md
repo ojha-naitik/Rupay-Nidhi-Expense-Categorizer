@@ -57,6 +57,7 @@ conda activate rupaynidhi
 cd backend
 $env:PGPASSWORD="your_postgres_password"
 $env:PYTHON="python"
+$env:ML_ENGINE="D:\Development\Rupaynidhi\ml-engine"
 dart pub get
 dart run bin/server.dart
 ```
@@ -72,6 +73,34 @@ flutter run -d chrome --web-port 5000
 ```
 
 Always use port 5000, because history and category changes are saved for that address.
+
+## Server/Cloud deployment
+
+Set these environment variables on the backend server:
+
+```text
+HOST=0.0.0.0
+PORT=8000
+ALLOWED_ORIGINS=https://your-app-domain.example
+PGHOST=your-postgres-host
+PGPORT=5432
+PGUSER=postgres
+PGPASSWORD=your-postgres-password
+PGSSL=require
+PYTHON=/absolute/path/to/python
+ML_ENGINE=/absolute/path/to/Rupaynidhi/ml-engine
+```
+
+Deploy `frontend/rupaynidhi_app/build/web` as the static web app. When Flutter and
+the backend use the same domain, no API override is needed. If they use separate
+domains, build Flutter with:
+
+```powershell
+flutter build web --dart-define=API=https://your-api-domain.example
+```
+
+The backend exposes `GET /health` for deployment health checks and accepts
+predictions through `POST /categorize` using the authenticated session token.
 
 ## CSV format
 

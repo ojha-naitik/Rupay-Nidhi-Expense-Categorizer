@@ -10,6 +10,7 @@ import 'services/api_service.dart';
 import 'services/csv_import_service.dart';
 import 'theme.dart';
 import 'screens/csv_preview_page.dart';
+import 'services/sample_download.dart';
 
 late SharedPreferences prefs;
 
@@ -452,26 +453,64 @@ class DashboardContent extends StatelessWidget {
                 'Import a bank statement (CSV) to see where your money goes.',
                 style: TextStyle(color: Colors.white, fontSize: 15),
               ),
+              
               const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: busy ? null : onImport,
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: primary,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 18,
-                  ),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                    FilledButton.icon(
+                    onPressed: busy ? null : onImport,
+                    style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: primary,
+                        padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 18,
+                        ),
+                    ),
+                    icon: busy
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                        : const Icon(Icons.upload_file),
+                    label: Text(busy ? 'Importing' : 'Import CSV'),
+                    ),
+                    OutlinedButton.icon(
+                    onPressed: () async {
+                        try {
+                        await downloadSampleCsv();
+
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                            content: Text('Sample CSV download started.'),
+                            ),
+                        );
+                        } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                            content: Text('Could not download sample CSV: $e'),
+                            ),
+                        );
+                        }
+                    },
+                    style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white),
+                        padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 18,
+                        ),
+                    ),
+                    icon: const Icon(Icons.download),
+                    label: const Text('Download Sample CSV'),
+                    ),
+                ],
                 ),
-                icon: busy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.upload_file),
-                label: Text(busy ? 'Importing' : 'Import CSV'),
-              ),
             ],
           ),
         ),

@@ -36,7 +36,7 @@ class _AuthPageState extends State<AuthPage> {
     });
     try {
       final r = await http.post(
-        Uri.parse('$api/${signup ? 'signup' : 'login'}'),
+        apiUri(signup ? 'signup' : 'login'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'name': name.text,

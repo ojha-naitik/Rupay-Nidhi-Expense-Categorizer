@@ -26,3 +26,4 @@ Thumbs.db
 ml-engine/data/processed/
 ml-engine/data/raw/*.csv
 ml-engine/data/raw/*.parquet
+**/.env
